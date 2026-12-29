@@ -29,6 +29,7 @@ export const NAVIGATION: NavSection[] = [
       { label: "Request for Quotation", href: "/procurement/rfqs", permissions: ["rfq:manage", "rfq:view_assigned"], phase: 2 },
       { label: "Quotation Comparison", href: "/procurement/comparison", permissions: ["quotations:compare"], phase: 2 },
       { label: "Purchase Orders", href: "/procurement/purchase-orders", permissions: ["purchase_orders:view", "purchase_orders:view_assigned"], phase: 3 },
+      { label: "Weighbridge", href: "/procurement/weighbridge", permissions: ["goods_receipts:manage", "purchase_orders:view"], phase: 3 },
       { label: "Goods Receipt", href: "/procurement/goods-receipts", permissions: ["goods_receipts:manage"], phase: 3 },
       { label: "Invoice Verification", href: "/procurement/invoices", permissions: ["invoices:verify"], phase: 3 },
     ],
