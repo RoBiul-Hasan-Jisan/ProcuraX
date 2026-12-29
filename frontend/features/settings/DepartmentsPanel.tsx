@@ -22,7 +22,15 @@ export function DepartmentsPanel() {
     try { setItems((await apiFetch<Dept[]>("/departments?all=1")).data); setError(null); }
     catch (e) { setError(e instanceof Error ? e.message : "Failed to load departments"); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    // State is set only once the request settles, and not at all if the panel has closed.
+    apiFetch<Dept[]>("/departments?all=1").then(
+      (r) => { if (active) setItems(r.data); },
+      (e) => { if (active) setError(e instanceof Error ? e.message : "Failed to load departments"); },
+    );
+    return () => { active = false; };
+  }, []);
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     try { await fn(); setNotice(ok); setError(null); await load(); }
