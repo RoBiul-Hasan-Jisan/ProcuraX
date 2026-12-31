@@ -219,3 +219,8 @@ export const updateDepartmentBody = z.object({
   description: z.string().trim().max(500).optional(),
   active: z.boolean().optional(),
 }).refine((b) => Object.keys(b).length > 0, { message: 'Nothing to update' });
+
+const weight = z.string().trim().regex(/^\d{1,9}(\.\d{1,3})?$/, 'Use a number with at most 3 decimals');
+const percent = z.string().trim().regex(/^\d{1,2}(\.\d{1,2})?$/, 'Use a percentage below 100').default('0');
+export const weighbridgeBody = z.object({ purchaseOrderId: objectId, materialId: objectId, vehicleNo: z.string().trim().min(2).max(30), grade: z.string().trim().max(40).default(''), supplierWeight: weight, grossWeight: weight, tareWeight: weight, moisturePct: percent, dirtPct: percent });
+export const weighbridgeReceiveBody = z.object({ warehouseId: objectId });

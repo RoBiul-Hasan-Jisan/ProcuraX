@@ -107,9 +107,11 @@ r.put('/settings/scoring', requirePermission('suppliers:evaluate'), validate(wei
 r.get('/settings/approval', requirePermission('settings:manage', 'rfq:manage'), async (_req, res) => {
   sendSuccess(res, await getSetting('approval', DEFAULT_APPROVAL_CONFIG));
 });
-r.put('/settings/approval', requirePermission('settings:manage'), validate(approvalSettingsBody), async (_req, res) => {
+r.put('/settings/approval', requirePermission('settings:manage'), validate(approvalSettingsBody), async (req, res) => {
   const v = validated<any>(res, 'body');
+  const before = await getSetting('approval', DEFAULT_APPROVAL_CONFIG);
   await putSetting('approval', v);
+  await audit(req.user!, { action: 'approval_settings.updated', entityType: 'Setting', entityId: 'approval', summary: 'Changed approval thresholds', before, after: v });
   sendSuccess(res, v, 'Approval settings updated');
 });
 

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requirePermission } from '../middlewares/authorization';
 import { validate } from '../middlewares/validation';
 import { sendSuccess } from '../utils/apiResponse';
+import { audited } from './audited';
 import {
   adjustmentBody, createPoBody, idParam, invoiceBody, invoiceDecisionBody, issueBody, listInvoicesQuery, listPoQuery, listReceiptsQuery,
   movementsQuery, reasonBody, receiptBody, stockQuery, transferBody, warehouseBody, warehouseUpdateBody,
@@ -9,11 +10,13 @@ import {
 import * as po from '../services/poService';
 import * as receipts from '../services/receiptService';
 import * as invoices from '../services/invoiceService';
+import * as weighbridge from '../services/weighbridgeService';
+import { weighbridgeBody, weighbridgeReceiveBody } from '../validators/schemas';
 import * as inventory from '../services/inventoryService';
 import { paginate, protectedChain, validated } from './common';
 
 const r = Router();
-r.use(['/purchase-orders', '/goods-receipts', '/invoices', '/warehouses', '/stock', '/stock-movements'], ...protectedChain);
+r.use(['/purchase-orders', '/goods-receipts', '/weighbridge', '/invoices', '/warehouses', '/stock', '/stock-movements'], ...protectedChain);
 const id = (res: any) => validated<any>(res, 'params').id as string;
 
 /* Purchase orders: suppliers see only their own (service-level scope), managers see all */
@@ -39,16 +42,26 @@ r.post('/purchase-orders/:id/close', requirePermission('purchase_orders:manage')
 });
 
 /* Goods receipts (suppliers have neither permission) */
-r.get('/goods-receipts', requirePermission('goods_receipts:manage', 'purchase_orders:view'), validate(listReceiptsQuery, 'query'), async (_req, res) => {
+r.get('/weighbridge', requirePermission('goods_receipts:manage', 'purchase_orders:view'), async (req, res) => {
+  sendSuccess(res, await weighbridge.listTickets(req.user!));
+});
+r.post('/weighbridge', requirePermission('goods_receipts:manage'), validate(weighbridgeBody), async (req, res) => {
+  sendSuccess(res, await weighbridge.createTicket(req.user!, validated(res, 'body')), 'Weighbridge ticket recorded', 201);
+});
+r.post('/weighbridge/:id/receive', requirePermission('goods_receipts:manage'), validate(idParam, 'params'), validate(weighbridgeReceiveBody), async (req, res) => {
+  sendSuccess(res, await weighbridge.receiveTicket(req.user!, id(res), validated<any>(res, 'body').warehouseId));
+});
+
+r.get('/goods-receipts', requirePermission('goods_receipts:manage', 'purchase_orders:view'), validate(listReceiptsQuery, 'query'), async (req, res) => {
   const q = validated<any>(res, 'query');
-  const { items, total } = await receipts.listReceipts(q);
+  const { items, total } = await receipts.listReceipts(req.user!, q);
   sendSuccess(res, items, 'Goods receipts retrieved', 200, paginate(q.page, q.limit, total));
 });
 r.post('/goods-receipts', requirePermission('goods_receipts:manage'), validate(receiptBody), async (req, res) => {
   sendSuccess(res, await receipts.createReceipt(req.user!, validated(res, 'body')), 'Goods receipt recorded', 201);
 });
-r.get('/goods-receipts/:id', requirePermission('goods_receipts:manage', 'purchase_orders:view'), validate(idParam, 'params'), async (_req, res) => {
-  sendSuccess(res, await receipts.getReceipt(id(res)));
+r.get('/goods-receipts/:id', requirePermission('goods_receipts:manage', 'purchase_orders:view'), validate(idParam, 'params'), async (req, res) => {
+  sendSuccess(res, await receipts.getReceipt(req.user!, id(res)));
 });
 
 /* Invoices */
@@ -72,11 +85,11 @@ r.post('/invoices/:id/decision', requirePermission('invoices:verify'), validate(
 r.get('/warehouses', requirePermission('inventory:view', 'warehouses:manage', 'goods_receipts:manage'), async (_req, res) => {
   sendSuccess(res, await inventory.listWarehouses(_req.user!.permissions.includes('warehouses:manage')));
 });
-r.post('/warehouses', requirePermission('warehouses:manage'), validate(warehouseBody), async (_req, res) => {
-  sendSuccess(res, await inventory.createWarehouse(validated(res, 'body')), 'Warehouse created', 201);
+r.post('/warehouses', requirePermission('warehouses:manage'), validate(warehouseBody), async (req, res) => {
+  sendSuccess(res, await audited(req, 'warehouse.created', 'Warehouse', await inventory.createWarehouse(validated(res, 'body')), validated(res, 'body')), 'Warehouse created', 201);
 });
-r.patch('/warehouses/:id', requirePermission('warehouses:manage'), validate(idParam, 'params'), validate(warehouseUpdateBody), async (_req, res) => {
-  sendSuccess(res, await inventory.updateWarehouse(id(res), validated(res, 'body')), 'Warehouse updated');
+r.patch('/warehouses/:id', requirePermission('warehouses:manage'), validate(idParam, 'params'), validate(warehouseUpdateBody), async (req, res) => {
+  sendSuccess(res, await audited(req, 'warehouse.updated', 'Warehouse', await inventory.updateWarehouse(id(res), validated(res, 'body')), validated(res, 'body')), 'Warehouse updated');
 });
 
 /* Stock */

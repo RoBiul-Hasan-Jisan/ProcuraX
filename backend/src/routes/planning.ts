@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requirePermission } from '../middlewares/authorization';
 import { validate } from '../middlewares/validation';
 import { sendSuccess } from '../utils/apiResponse';
+import { audited } from './audited';
 import {
   bomBody, idParam, listBomsQuery, listPlansQuery, listProductsQuery, listReservationsQuery, listRunsQuery, mrpRunBody, mrpSettingsBody,
   planBody, planStatusBody, productBody, productUpdateBody, reorderQuery, reservationBody,
@@ -18,17 +19,17 @@ const READ = ['production:manage', 'mrp:view'] as const;
 
 /* Products */
 r.get('/finished-products', requirePermission(...READ), validate(listProductsQuery, 'query'), async (_req, res) => sendSuccess(res, await planning.listProducts(validated(res, 'query'))));
-r.post('/finished-products', requirePermission('production:manage'), validate(productBody), async (_req, res) => sendSuccess(res, await planning.createProduct(validated(res, 'body')), 'Product created', 201));
-r.patch('/finished-products/:id', requirePermission('production:manage'), validate(idParam, 'params'), validate(productUpdateBody), async (_req, res) => sendSuccess(res, await planning.updateProduct(id(res), validated(res, 'body')), 'Product updated'));
+r.post('/finished-products', requirePermission('production:manage'), validate(productBody), async (req, res) => sendSuccess(res, await audited(req, 'product.created', 'FinishedProduct', await planning.createProduct(validated(res, 'body')), validated(res, 'body')), 'Product created', 201));
+r.patch('/finished-products/:id', requirePermission('production:manage'), validate(idParam, 'params'), validate(productUpdateBody), async (req, res) => sendSuccess(res, await audited(req, 'product.updated', 'FinishedProduct', await planning.updateProduct(id(res), validated(res, 'body')), validated(res, 'body')), 'Product updated'));
 
 /* Bills of materials */
 r.get('/boms', requirePermission(...READ), validate(listBomsQuery, 'query'), async (_req, res) => sendSuccess(res, await planning.listBoms(validated(res, 'query'))));
-r.post('/boms', requirePermission('production:manage'), validate(bomBody), async (req, res) => sendSuccess(res, await planning.createBom(req.user!, validated(res, 'body')), 'Draft BOM created', 201));
+r.post('/boms', requirePermission('production:manage'), validate(bomBody), async (req, res) => sendSuccess(res, await audited(req, 'bom.created', 'BillOfMaterials', await planning.createBom(req.user!, validated(res, 'body')), validated(res, 'body')), 'Draft BOM created', 201));
 r.get('/boms/:id', requirePermission(...READ), validate(idParam, 'params'), async (_req, res) => sendSuccess(res, await planning.getBom(id(res))));
-r.put('/boms/:id', requirePermission('production:manage'), validate(idParam, 'params'), validate(bomBody), async (_req, res) => sendSuccess(res, await planning.updateBom(id(res), validated(res, 'body')), 'BOM updated'));
-r.post('/boms/:id/activate', requirePermission('production:manage'), validate(idParam, 'params'), async (_req, res) => sendSuccess(res, await planning.activateBom(id(res)), 'BOM activated'));
-r.post('/boms/:id/obsolete', requirePermission('production:manage'), validate(idParam, 'params'), async (_req, res) => sendSuccess(res, await planning.obsoleteBom(id(res)), 'BOM made obsolete'));
-r.post('/boms/:id/new-version', requirePermission('production:manage'), validate(idParam, 'params'), async (req, res) => sendSuccess(res, await planning.newBomVersion(req.user!, id(res)), 'New draft version created', 201));
+r.put('/boms/:id', requirePermission('production:manage'), validate(idParam, 'params'), validate(bomBody), async (req, res) => sendSuccess(res, await audited(req, 'bom.updated', 'BillOfMaterials', await planning.updateBom(id(res), validated(res, 'body')), validated(res, 'body')), 'BOM updated'));
+r.post('/boms/:id/activate', requirePermission('production:manage'), validate(idParam, 'params'), async (req, res) => sendSuccess(res, await audited(req, 'bom.activated', 'BillOfMaterials', await planning.activateBom(id(res))), 'BOM activated'));
+r.post('/boms/:id/obsolete', requirePermission('production:manage'), validate(idParam, 'params'), async (req, res) => sendSuccess(res, await audited(req, 'bom.obsoleted', 'BillOfMaterials', await planning.obsoleteBom(id(res))), 'BOM made obsolete'));
+r.post('/boms/:id/new-version', requirePermission('production:manage'), validate(idParam, 'params'), async (req, res) => sendSuccess(res, await audited(req, 'bom.created', 'BillOfMaterials', await planning.newBomVersion(req.user!, id(res))), 'New draft version created', 201));
 
 /* Production plans */
 r.get('/production-plans', requirePermission(...READ), validate(listPlansQuery, 'query'), async (_req, res) => {
@@ -36,15 +37,15 @@ r.get('/production-plans', requirePermission(...READ), validate(listPlansQuery, 
   const { items, total } = await planning.listPlans(q);
   sendSuccess(res, items, 'Production plans retrieved', 200, paginate(q.page, q.limit, total));
 });
-r.post('/production-plans', requirePermission('production:manage'), validate(planBody), async (req, res) => sendSuccess(res, await planning.createPlan(req.user!, validated(res, 'body')), 'Production plan created', 201));
+r.post('/production-plans', requirePermission('production:manage'), validate(planBody), async (req, res) => sendSuccess(res, await audited(req, 'production_plan.created', 'ProductionPlan', await planning.createPlan(req.user!, validated(res, 'body')), validated(res, 'body')), 'Production plan created', 201));
 r.get('/production-plans/:id', requirePermission(...READ), validate(idParam, 'params'), async (_req, res) => sendSuccess(res, await planning.getPlan(id(res))));
-r.put('/production-plans/:id', requirePermission('production:manage'), validate(idParam, 'params'), validate(planBody), async (_req, res) => sendSuccess(res, await planning.updatePlan(id(res), validated(res, 'body')), 'Production plan updated'));
-r.post('/production-plans/:id/status', requirePermission('production:manage'), validate(idParam, 'params'), validate(planStatusBody), async (_req, res) => sendSuccess(res, await planning.setPlanStatus(id(res), validated<any>(res, 'body').status), 'Status updated'));
+r.put('/production-plans/:id', requirePermission('production:manage'), validate(idParam, 'params'), validate(planBody), async (req, res) => sendSuccess(res, await audited(req, 'production_plan.updated', 'ProductionPlan', await planning.updatePlan(id(res), validated(res, 'body')), validated(res, 'body')), 'Production plan updated'));
+r.post('/production-plans/:id/status', requirePermission('production:manage'), validate(idParam, 'params'), validate(planStatusBody), async (req, res) => sendSuccess(res, await audited(req, 'production_plan.status_changed', 'ProductionPlan', await planning.setPlanStatus(id(res), validated<any>(res, 'body').status), validated(res, 'body')), 'Status updated'));
 
 /* Reservations */
 r.get('/reservations', requirePermission('inventory:view'), validate(listReservationsQuery, 'query'), async (_req, res) => sendSuccess(res, await planning.listReservations(validated(res, 'query'))));
-r.post('/reservations', requirePermission('inventory:manage'), validate(reservationBody), async (req, res) => sendSuccess(res, await planning.createReservation(req.user!, validated(res, 'body')), 'Stock reserved', 201));
-r.post('/reservations/:id/release', requirePermission('inventory:manage'), validate(idParam, 'params'), async (_req, res) => sendSuccess(res, await planning.releaseReservation(id(res)), 'Reservation released'));
+r.post('/reservations', requirePermission('inventory:manage'), validate(reservationBody), async (req, res) => sendSuccess(res, await audited(req, 'reservation.created', 'StockReservation', await planning.createReservation(req.user!, validated(res, 'body')), validated(res, 'body')), 'Stock reserved', 201));
+r.post('/reservations/:id/release', requirePermission('inventory:manage'), validate(idParam, 'params'), async (req, res) => sendSuccess(res, await audited(req, 'reservation.released', 'StockReservation', await planning.releaseReservation(id(res))), 'Reservation released'));
 
 /* MRP */
 r.post('/mrp/run', requirePermission('mrp:run'), validate(mrpRunBody), async (req, res) => {
@@ -61,6 +62,6 @@ r.get('/mrp/runs', requirePermission('mrp:view'), validate(listRunsQuery, 'query
 r.get('/mrp/runs/:id', requirePermission('mrp:view'), validate(idParam, 'params'), async (_req, res) => sendSuccess(res, await mrp.getRun(id(res))));
 r.get('/mrp/reorder-recommendations', requirePermission('mrp:view'), validate(reorderQuery, 'query'), async (_req, res) => sendSuccess(res, await mrp.reorderRecommendations(validated<any>(res, 'query').onlyNeeded)));
 r.get('/settings/mrp', requirePermission('mrp:view'), async (_req, res) => sendSuccess(res, await mrp.getMrpSettings()));
-r.put('/settings/mrp', requirePermission('mrp:run'), validate(mrpSettingsBody), async (_req, res) => sendSuccess(res, await mrp.setMrpSettings(validated(res, 'body')), 'MRP settings saved'));
+r.put('/settings/mrp', requirePermission('mrp:run'), validate(mrpSettingsBody), async (req, res) => sendSuccess(res, await audited(req, 'mrp_settings.updated', 'Setting', await mrp.setMrpSettings(validated(res, 'body')), validated(res, 'body')), 'MRP settings saved'));
 
 export default r;
