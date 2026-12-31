@@ -50,5 +50,5 @@ const schema = new Schema(
 // Reports filter and group by issue date and expected delivery date.
 schema.index({ issuedAt: 1, status: 1 });
 schema.index({ expectedDeliveryDate: 1, status: 1 });
-schema.index({ rfq: 1 }, { unique: true, partialFilterExpression: { status: { $ne: 'cancelled' } } });
+schema.index({ rfq: 1 }, { unique: true, partialFilterExpression: { status: { $in: PO_STATUSES.filter((s) => s !== 'cancelled') } } });
 export const PurchaseOrder = model('PurchaseOrder', schema);
