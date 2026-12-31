@@ -11,7 +11,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src tests --ext .ts",
     "test": "jest --runInBand",
-    "seed": "tsx scripts/seed.ts"
+    "seed": "tsx scripts/seed.ts",
+    "test:integration": "node --experimental-vm-modules node_modules/jest/bin/jest.js -c jest.integration.config.js --runInBand",
+    "openapi": "tsx scripts/openapi.ts",
+    "db:indexes": "tsx scripts/checkIndexes.ts"
   },
   "license": "UNLICENSED",
   "dependencies": {
