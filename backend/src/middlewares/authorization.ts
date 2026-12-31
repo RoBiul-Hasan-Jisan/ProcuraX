@@ -22,13 +22,15 @@ export const requireRole =
   };
 
 /** Passes when the user holds ANY of the listed permissions. */
-export const requirePermission =
-  (...permissions: Permission[]) =>
-  (req: Request, _res: Response, next: NextFunction) => {
-    const held = req.user?.permissions ?? [];
-    if (!permissions.some((p) => held.includes(p))) return next(forbidden());
-    next();
-  };
+export const requirePermission = (...permissions: Permission[]) =>
+  Object.assign(
+    (req: Request, _res: Response, next: NextFunction) => {
+      const held = req.user?.permissions ?? [];
+      if (!permissions.some((p) => held.includes(p))) return next(forbidden());
+      next();
+    },
+    { permissions }, // read by the API documentation generator, so the docs cannot drift from the guard
+  );
 
 /** Standard chain for any protected business route. */
 export { verifyFirebaseAuth } from './firebaseAuth';
