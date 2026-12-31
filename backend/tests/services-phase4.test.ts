@@ -1,5 +1,6 @@
 import { chain, D, oid } from './helpers';
 
+jest.mock('../src/utils/transaction', () => ({ runInTransaction: jest.fn(async (fn: any) => fn({ fake: 'session' })) }));
 jest.mock('../src/models/ProductionPlan', () => ({ ProductionPlan: require('./helpers').mockModel('find', 'findById', 'findOneAndUpdate', 'create', 'countDocuments', 'exists') }));
 jest.mock('../src/models/BillOfMaterials', () => ({ BillOfMaterials: require('./helpers').mockModel('find', 'findById', 'findOne', 'findOneAndUpdate', 'create') }));
 jest.mock('../src/models/FinishedProduct', () => ({ FinishedProduct: require('./helpers').mockModel('find', 'findById') }));
@@ -11,7 +12,7 @@ jest.mock('../src/models/PurchaseOrder', () => ({ PurchaseOrder: require('./help
 jest.mock('../src/models/MRPRun', () => ({ MRPRun: require('./helpers').mockModel('create', 'findById', 'find', 'deleteOne', 'countDocuments') }));
 jest.mock('../src/models/MRPResult', () => ({ MRPResult: require('./helpers').mockModel('insertMany', 'find') }));
 jest.mock('../src/models/Setting', () => ({ getSetting: jest.fn(async (_k: string, fb: unknown) => fb), putSetting: jest.fn() }));
-jest.mock('../src/models/Counter', () => ({ nextNumber: jest.fn(async (p: string) => `${p}-2026-0001`) }));
+jest.mock('../src/models/Counter', () => ({ nextNumber: jest.fn(async (p: string) => `${p}-2026-0001`), Counter: { updateOne: jest.fn() } }));
 
 import { ProductionPlan } from '../src/models/ProductionPlan';
 import { BillOfMaterials } from '../src/models/BillOfMaterials';
@@ -304,7 +305,7 @@ describe('reservations', () => {
     m(Material.findById).mockReturnValue(chain(mat(MAT_B, 'BIL')));
     m(StockLevel.find).mockReturnValue(chain([{ quantity: D('100') }]));
     m(StockReservation.find).mockReturnValue(chain([{ quantity: D('70') }]));
-    m(StockReservation.create).mockResolvedValue({ toObject: () => ({ _id: oid('r1'), material: MAT_B, quantity: D('30'), reason: 'x', status: 'active' }) });
+    m(StockReservation.create).mockResolvedValue([{ toObject: () => ({ _id: oid('r1'), material: MAT_B, quantity: D('30'), reason: 'x', status: 'active' }) }]);
     const r = await planning.createReservation(user, { materialId: MAT_B, quantity: '30', reason: 'Heat 11' });
     expect(r.quantity).toBe('30.000');
   });

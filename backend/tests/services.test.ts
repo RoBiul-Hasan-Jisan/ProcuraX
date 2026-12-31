@@ -1,5 +1,7 @@
 import { chain, D, oid } from './helpers';
 
+jest.mock('../src/utils/transaction', () => ({ runInTransaction: jest.fn(async (fn: any) => fn({ fake: 'session' })) }));
+jest.mock('../src/services/auditService', () => ({ audit: jest.fn() }));
 jest.mock('../src/models/RFQ', () => ({ RFQ: require('./helpers').mockModel('findById', 'find', 'findOneAndUpdate', 'create', 'countDocuments') }));
 jest.mock('../src/models/SupplierQuotation', () => ({ SupplierQuotation: require('./helpers').mockModel('find', 'findOne', 'findOneAndUpdate', 'create', 'updateOne', 'updateMany', 'countDocuments', 'aggregate') }));
 jest.mock('../src/models/Supplier', () => ({ Supplier: require('./helpers').mockModel('find', 'findById') }));
@@ -204,6 +206,7 @@ describe('comparison and manual award', () => {
   });
   it('records an override with its justification', async () => {
     setup();
+    m(SupplierQuotation.updateOne).mockResolvedValue({ matchedCount: 1 });
     await comparison.awardRfq(user(), oid('rfq1'), oid('qb'), 'Beta can deliver to our second yard');
     const update = m(RFQ.findOneAndUpdate).mock.calls[0][1].$set;
     expect(update.status).toBe('awarded');
@@ -212,6 +215,7 @@ describe('comparison and manual award', () => {
   it('lets a manager pick the top-ranked quotation without justification, and closes out the others', async () => {
     setup();
     m(SupplierQuotation.findOne).mockReturnValue(chain(quote('qa', 'sup1', '6000000', 10)));
+    m(SupplierQuotation.updateOne).mockResolvedValue({ matchedCount: 1 });
     await comparison.awardRfq(user(), oid('rfq1'), oid('qa'), '');
     expect(m(RFQ.findOneAndUpdate).mock.calls[0][1].$set.award.overrodeTopRank).toBe(false);
     expect(m(SupplierQuotation.updateMany).mock.calls[0][1]).toEqual({ $set: { status: 'not_selected' } });
@@ -262,7 +266,7 @@ describe('approval decisions', () => {
     m(ApprovalRequest.findOneAndUpdate).mockResolvedValue({ steps: [steps[0], steps[1]] });
     await approvals.decide(mgr, oid('r1'), 'approve', 'ok');
     expect(m(PurchaseRequisition.updateOne).mock.calls[0][1].$set.status).toBe('Under Review');
-    expect(m(ApprovalHistory.create).mock.calls[0][0]).toMatchObject({ action: 'approved', actor: oid('mgr'), comment: 'ok' });
+    expect(m(ApprovalHistory.create).mock.calls[0][0][0]).toMatchObject({ action: 'approved', actor: oid('mgr'), comment: 'ok' });
     const filter = m(ApprovalRequest.findOneAndUpdate).mock.calls[0][0];
     expect(filter).toMatchObject({ status: 'pending', currentStep: 1, steps: { $elemMatch: { order: 1, status: 'pending' } } });
   });
@@ -307,13 +311,13 @@ describe('requisition submit and RFQ creation guards', () => {
   it('adds the finance step for high-value requisitions and uses the requester role', async () => {
     m(PurchaseRequisition.findOne).mockReturnValue(chain({ ...draft, items: [], currency: 'BDT', requestedByName: 'x', priority: 'Low', requiredDate: future(5), reason: 'r', createdAt: new Date(), updatedAt: new Date() }));
     m(PurchaseRequisition.findOneAndUpdate).mockResolvedValue({ _id: oid('r1') });
-    m(ApprovalRequest.countDocuments).mockResolvedValue(0);
-    m(ApprovalRequest.create).mockImplementation(async (d: any) => ({ _id: oid('a1'), ...d }));
+    m(ApprovalRequest.countDocuments).mockReturnValue({ session: async () => 0 });
+    m(ApprovalRequest.create).mockImplementation(async (d: any[]) => [{ _id: oid('a1'), ...d[0] }]);
     m(ApprovalRequest.findOne).mockReturnValue(chain(null));
     m(ApprovalHistory.create).mockResolvedValue({});
     m(ApprovalHistory.find).mockReturnValue(chain([]));
     await requisitions.submitRequisition(user({ role: 'inventory_officer' }), oid('r1'));
-    const created = m(ApprovalRequest.create).mock.calls[0][0];
+    const created = m(ApprovalRequest.create).mock.calls[0][0][0];
     expect(created.steps.map((s: any) => s.role)).toEqual(['department_manager', 'procurement_manager', 'finance_officer']);
     expect(created.cycle).toBe(1);
   });
@@ -362,7 +366,7 @@ describe('requisition submit and RFQ creation guards', () => {
     await expect(rfqService.createRfq(user(), rfqInput)).rejects.toMatchObject({ statusCode: 409 });
     expect(RFQ.create).not.toHaveBeenCalled();
   });
-  it('reverts the requisition to Approved if creating the RFQ fails', async () => {
+  it('lets a failed RFQ write abort the whole transaction (rollback itself is covered in tests/integration)', async () => {
     m(Supplier.find).mockReturnValue(chain([verified]));
     m(PurchaseRequisition.findById).mockReturnValue(chain({ _id: oid('r1'), status: 'Approved', requiredDate: future(9), items: [{ material: MAT1, materialName: 'B', sku: 'S', quantity: D('1'), unit: 'MT' }] }));
     m(Material.find).mockReturnValue(chain([]));
@@ -370,6 +374,6 @@ describe('requisition submit and RFQ creation guards', () => {
     m(RFQ.create).mockRejectedValue(new Error('db down'));
     m(PurchaseRequisition.updateOne).mockResolvedValue({});
     await expect(rfqService.createRfq(user(), rfqInput)).rejects.toThrow('db down');
-    expect(m(PurchaseRequisition.updateOne).mock.calls[0][1]).toEqual({ $set: { status: 'Approved' } });
+    expect(PurchaseRequisition.updateOne).not.toHaveBeenCalled();
   });
 });

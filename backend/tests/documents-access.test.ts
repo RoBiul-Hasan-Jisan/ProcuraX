@@ -11,7 +11,7 @@ jest.mock('../src/models/GoodsReceipt', () => ({ GoodsReceipt: { findById: jest.
 jest.mock('../src/models/Invoice', () => ({ Invoice: { findById: jest.fn() } }));
 jest.mock('../src/models/DocumentFile', () => ({ DocumentFile: { findOne: jest.fn(), countDocuments: jest.fn(), create: jest.fn(), find: jest.fn(), updateOne: jest.fn() } }));
 jest.mock('../src/services/comparisonService', () => ({ isOpenedForComparison: (r: any) => r.status !== 'open' || r.deadline.getTime() <= Date.now() }));
-jest.mock('../src/services/scope', () => ({ requisitionScope: () => ({}) }));
+jest.mock('../src/services/scope', () => ({ requisitionScope: () => ({}), departmentOrderIds: async () => null }));
 
 import { assertEntityAccess, uploadDocument } from '../src/services/documentService';
 import { Supplier } from '../src/models/Supplier';
