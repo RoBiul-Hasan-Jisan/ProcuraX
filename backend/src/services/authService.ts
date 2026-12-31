@@ -31,14 +31,20 @@ export async function establishSession(auth: AuthContext): Promise<SessionResult
 
     if (isBootstrapAdmin) await ensureDefaultRoles();
 
-    profile = await userRepository.create({
+    try {
+      profile = await userRepository.create({
       firebaseUid: auth.uid,
       email,
       displayName: auth.name?.trim() || email.split('@')[0],
       role: isBootstrapAdmin ? 'system_admin' : null,
       status: isBootstrapAdmin ? 'active' : 'pending',
-    });
-    created = true;
+      });
+      created = true;
+    } catch (e: any) {
+      // Another request for the same account created the profile first.
+      profile = e?.code === 11000 ? await userRepository.findByFirebaseUid(auth.uid) : null;
+      if (!profile) throw e;
+    }
   }
 
   await userRepository.touchLogin(profile.id);

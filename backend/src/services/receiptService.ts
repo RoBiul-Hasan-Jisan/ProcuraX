@@ -11,6 +11,7 @@ import type { UserContext } from '../types/express';
 import { applyMovement } from './inventoryService';
 import { recordSupplierPerformance } from './poService';
 import { notify } from './notifier';
+import { departmentOrderIds } from './scope';
 import { audit } from './auditService';
 
 export interface ReceiptInput {
@@ -86,9 +87,11 @@ export async function createReceipt(user: UserContext, input: ReceiptInput) {
   return { ...present(result.receipt), purchaseOrderStatus: result.poStatus };
 }
 
-export async function listReceipts(q: { page: number; limit: number; purchaseOrder?: string }) {
+export async function listReceipts(user: UserContext, q: { page: number; limit: number; purchaseOrder?: string }) {
   const query: Record<string, unknown> = {};
-  if (q.purchaseOrder) query.purchaseOrder = q.purchaseOrder;
+  const dept = await departmentOrderIds(user);
+  if (q.purchaseOrder) query.purchaseOrder = dept && !dept.orders.includes(q.purchaseOrder) ? { $in: [] } : q.purchaseOrder;
+  else if (dept) query.purchaseOrder = { $in: dept.orders };
   const [items, total] = await Promise.all([
     GoodsReceipt.find(query).sort({ receivedAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).populate('purchaseOrder', 'number').populate('supplier', 'companyName').populate('warehouse', 'code').lean(),
     GoodsReceipt.countDocuments(query),
@@ -96,8 +99,9 @@ export async function listReceipts(q: { page: number; limit: number; purchaseOrd
   return { items: items.map(present), total };
 }
 
-export async function getReceipt(id: string) {
-  const r = await GoodsReceipt.findById(id).populate('purchaseOrder', 'number').populate('supplier', 'companyName').populate('warehouse', 'code').lean();
+export async function getReceipt(user: UserContext, id: string) {
+  const dept = await departmentOrderIds(user);
+  const r = await GoodsReceipt.findOne({ _id: id, ...(dept ? { purchaseOrder: { $in: dept.orders } } : {}) }).populate('purchaseOrder', 'number').populate('supplier', 'companyName').populate('warehouse', 'code').lean();
   if (!r) throw notFound('Goods receipt not found');
   return present(r);
 }

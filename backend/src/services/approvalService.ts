@@ -7,6 +7,7 @@ import type { UserContext } from '../types/express';
 import { getRequisition, presentRequisition } from './requisitionService';
 import { notify } from './notifier';
 import { audit } from './auditService';
+import { runInTransaction } from '../utils/transaction';
 
 const HISTORY_ACTION = { approve: 'approved', reject: 'rejected', request_modification: 'modification_requested' } as const;
 
@@ -54,30 +55,32 @@ export async function decide(user: UserContext, requisitionId: string, action: A
   const step = request.currentStep;
   const now = new Date();
 
-  // Atomic gate: matches only if this exact step is STILL pending, so a double-click or two
-  // approvers racing cannot both record a decision for the same step.
-  const updated = await ApprovalRequest.findOneAndUpdate(
-    { _id: request._id, status: 'pending', currentStep: step, steps: { $elemMatch: { order: step, status: 'pending' } } },
-    {
-      $set: {
-        'steps.$.status': outcome.stepStatus, 'steps.$.decidedBy': user.id, 'steps.$.decidedByName': user.displayName,
-        'steps.$.decidedAt': now, 'steps.$.comment': comment, status: outcome.requestStatus, currentStep: outcome.nextStep,
-      },
-    },
-    { returnDocument: 'after' },
-  );
-  if (!updated) throw conflict('This approval step was already decided');
-
-  const reqUpdate: Record<string, unknown> = { status: outcome.requisitionStatus };
-  if (outcome.requisitionStatus === 'Approved') reqUpdate.approvedAt = now;
-  await PurchaseRequisition.updateOne({ _id: requisitionId }, { $set: reqUpdate });
   const stepInfo = plain.steps.find((s) => s.order === step)!;
-  await ApprovalHistory.create({
-    requisition: requisitionId, approvalRequest: request._id, action: HISTORY_ACTION[action], step, stepLabel: stepInfo.label,
-    actor: user.id, actorName: user.displayName, actorRole: user.role, comment, at: now,
+  const updated = await runInTransaction(async (session) => {
+    // Gate: matches only if this exact step is STILL pending, so a double-click or two racing approvers record one decision.
+    const next = await ApprovalRequest.findOneAndUpdate(
+      { _id: request._id, status: 'pending', currentStep: step, steps: { $elemMatch: { order: step, status: 'pending' } } },
+      {
+        $set: {
+          'steps.$.status': outcome.stepStatus, 'steps.$.decidedBy': user.id, 'steps.$.decidedByName': user.displayName,
+          'steps.$.decidedAt': now, 'steps.$.comment': comment, status: outcome.requestStatus, currentStep: outcome.nextStep,
+        },
+      },
+      { returnDocument: 'after', session },
+    );
+    if (!next) throw conflict('This approval step was already decided');
+
+    const reqUpdate: Record<string, unknown> = { status: outcome.requisitionStatus };
+    if (outcome.requisitionStatus === 'Approved') reqUpdate.approvedAt = now;
+    await PurchaseRequisition.updateOne({ _id: requisitionId }, { $set: reqUpdate }, { session });
+    await ApprovalHistory.create([{
+      requisition: requisitionId, approvalRequest: request._id, action: HISTORY_ACTION[action], step, stepLabel: stepInfo.label,
+      actor: user.id, actorName: user.displayName, actorRole: user.role, comment, at: now,
+    }], { session });
+    await audit(user, { action: 'approval.decided', entityType: 'PurchaseRequisition', entityId: requisitionId, entityNumber: requisition.number ?? '', summary: `${action} at step "${stepInfo.label}"${comment ? `: ${comment}` : ''}`, before: { status: requisition.status }, after: { status: outcome.requisitionStatus, decision: action } }, session);
+    return next;
   });
 
-  await audit(user, { action: 'approval.decided', entityType: 'PurchaseRequisition', entityId: requisitionId, entityNumber: requisition.number ?? '', summary: `${action} at step "${stepInfo.label}"${comment ? `: ${comment}` : ''}`, before: { status: requisition.status }, after: { status: outcome.requisitionStatus, decision: action } });
   if (outcome.requestStatus === 'pending') await notify.approvalNeeded(requisition, updated.steps.find((s: any) => s.order === outcome.nextStep)!.role);
   else await notify.requisitionDecided(requisition, outcome.requisitionStatus);
   return getRequisition(user, requisitionId);

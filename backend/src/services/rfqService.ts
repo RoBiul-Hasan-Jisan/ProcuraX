@@ -10,6 +10,7 @@ import { badRequest, conflict, forbidden, notFound } from '../utils/apiResponse'
 import type { UserContext } from '../types/express';
 import { notify } from './notifier';
 import { audit } from './auditService';
+import { runInTransaction } from '../utils/transaction';
 
 export interface RfqInput {
   requisitionId: string;
@@ -59,27 +60,25 @@ export async function createRfq(user: UserContext, input: RfqInput) {
   const materials = await Material.find({ _id: { $in: requisition.items.map((i: any) => i.material) } }).lean();
   const specs = new Map(materials.map((m) => [String(m._id), m.technicalSpecs ?? '']));
 
-  // Atomic gate: only one caller can move Approved -> RFQ Created.
-  const gate = await PurchaseRequisition.findOneAndUpdate({ _id: input.requisitionId, status: 'Approved' }, { $set: { status: 'RFQ Created' } });
-  if (!gate) throw conflict('An RFQ was already created for this requisition');
-  try {
-    const rfq = await RFQ.create({
-      number: await nextNumber('RFQ'), requisition: requisition._id,
+  const rfq = await runInTransaction(async (session) => {
+    // Gate: only one caller can move Approved -> RFQ Created.
+    const gate = await PurchaseRequisition.findOneAndUpdate({ _id: input.requisitionId, status: 'Approved' }, { $set: { status: 'RFQ Created' } }, { session });
+    if (!gate) throw conflict('An RFQ was already created for this requisition');
+    const [created] = await RFQ.create([{
+      number: await nextNumber('RFQ', session), requisition: requisition._id,
       items: requisition.items.map((i: any) => ({
         material: i.material, materialName: i.materialName, sku: i.sku, quantity: i.quantity, unit: i.unit, technicalSpecs: specs.get(String(i.material)) ?? '',
       })),
       deliveryLocation: input.deliveryLocation, deadline: input.deadline, paymentTerms: input.paymentTerms,
       deliveryRequirements: input.deliveryRequirements, requiredDate: requisition.requiredDate,
       invitedSuppliers: ids, createdBy: user.id, status: 'open',
-    });
-    await PurchaseRequisition.updateOne({ _id: requisition._id }, { $set: { rfq: rfq._id } });
-    await notify.rfqPublished(rfq, ids);
-    await audit(user, { action: 'rfq.created', entityType: 'RFQ', entityId: String(rfq._id), entityNumber: rfq.number, summary: `Created RFQ and invited ${ids.length} supplier(s)`, after: { requisition: String(requisition._id), invitedSuppliers: ids.map(String), deadline: input.deadline } });
-    return getRfq(user, String(rfq._id));
-  } catch (e) {
-    await PurchaseRequisition.updateOne({ _id: input.requisitionId, status: 'RFQ Created' }, { $set: { status: 'Approved' } });
-    throw e;
-  }
+    }], { session });
+    await PurchaseRequisition.updateOne({ _id: requisition._id }, { $set: { rfq: created!._id } }, { session });
+    await audit(user, { action: 'rfq.created', entityType: 'RFQ', entityId: String(created!._id), entityNumber: created!.number, summary: `Created RFQ and invited ${ids.length} supplier(s)`, after: { requisition: String(requisition._id), invitedSuppliers: ids.map(String), deadline: input.deadline } }, session);
+    return created!;
+  });
+  await notify.rfqPublished(rfq, ids);
+  return getRfq(user, String(rfq._id));
 }
 
 export async function listRfqs(user: UserContext, q: { page: number; limit: number; status?: string }) {
@@ -128,15 +127,17 @@ export async function closeRfq(user: UserContext, id: string) {
 }
 
 export async function cancelRfq(user: UserContext, id: string, reason: string) {
-  const r = await RFQ.findOneAndUpdate({ _id: id, status: { $in: ['open', 'closed'] } }, { $set: { status: 'cancelled' } }, { returnDocument: 'after' });
-  if (!r) throw conflict('Only an open or closed RFQ (not yet awarded) can be cancelled');
-  // The requisition returns to Approved so a new RFQ can be raised.
-  await PurchaseRequisition.updateOne({ _id: r.requisition, status: 'RFQ Created' }, { $set: { status: 'Approved', rfq: null } });
-  await ApprovalHistory.create({
-    requisition: r.requisition, action: 'cancelled', stepLabel: `RFQ ${r.number} cancelled`, actor: user.id,
-    actorName: user.displayName, actorRole: user.role, comment: reason,
+  await runInTransaction(async (session) => {
+    const r = await RFQ.findOneAndUpdate({ _id: id, status: { $in: ['open', 'closed'] } }, { $set: { status: 'cancelled' } }, { returnDocument: 'after', session });
+    if (!r) throw conflict('Only an open or closed RFQ (not yet awarded) can be cancelled');
+    // The requisition returns to Approved so a new RFQ can be raised.
+    await PurchaseRequisition.updateOne({ _id: r.requisition, status: 'RFQ Created' }, { $set: { status: 'Approved', rfq: null } }, { session });
+    await ApprovalHistory.create([{
+      requisition: r.requisition, action: 'cancelled', stepLabel: `RFQ ${r.number} cancelled`, actor: user.id,
+      actorName: user.displayName, actorRole: user.role, comment: reason,
+    }], { session });
+    await audit(user, { action: 'rfq.cancelled', entityType: 'RFQ', entityId: id, entityNumber: r.number, summary: `Cancelled: ${reason}`, after: { status: 'cancelled' } }, session);
   });
-  await audit(user, { action: 'rfq.cancelled', entityType: 'RFQ', entityId: id, entityNumber: r.number, summary: `Cancelled: ${reason}`, after: { status: 'cancelled' } });
   return getRfq(user, id);
 }
 

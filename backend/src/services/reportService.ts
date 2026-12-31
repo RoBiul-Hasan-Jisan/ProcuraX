@@ -176,6 +176,7 @@ const builders: Record<string, (f: Filters) => Promise<Built>> = {
     const range = dateRange(f);
     if (range) q.expectedDeliveryDate = range;
     if (f.materialId) q['lines.material'] = f.materialId;
+    if (f.departmentId) q.requisition = { $in: (await PurchaseRequisition.find({ department: f.departmentId }).select('_id').lean()).map((r: any) => r._id) };
     const pos: any[] = await PurchaseOrder.find(q).limit(MAX_ROWS + 1).lean();
     const sups = await nameMap(Supplier, pos.map((p) => p.supplier), 'companyName');
     const now = Date.now();
@@ -305,6 +306,8 @@ export async function runReport(user: UserContext, key: string, filters: Filters
   const perms = user.permissions as string[];
   if (!perms.includes('reports:view') || (def.financial && !perms.includes('reports:financial'))) throw forbidden('You do not have access to this report');
   const applied = Object.fromEntries(Object.entries(filters).filter(([k, v]) => v && (def.filters as string[]).includes(k))) as Filters;
+  // A department manager is pinned to their own department, whatever the request asked for (exports go through here too).
+  if (user.role === 'department_manager' && def.filters.includes('departmentId')) applied.departmentId = user.departmentId ?? '000000000000000000000000';
   const built = await builders[key]!(applied);
   const truncated = built.rows.length > MAX_ROWS;
   const rows = truncated ? built.rows.slice(0, MAX_ROWS) : built.rows;

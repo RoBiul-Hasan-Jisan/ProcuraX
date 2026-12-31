@@ -13,6 +13,7 @@ import { badRequest, conflict, forbidden, notFound } from '../utils/apiResponse'
 import type { UserContext } from '../types/express';
 import { requisitionScope } from './scope';
 import { notify } from './notifier';
+import { runInTransaction } from '../utils/transaction';
 import { audit } from './auditService';
 import { diffFields } from '../domain/audit';
 
@@ -111,21 +112,24 @@ export async function submitRequisition(user: UserContext, id: string) {
   const config = await getSetting<ApprovalConfig>('approval', DEFAULT_APPROVAL_CONFIG);
   const steps = buildApprovalSteps({ requesterRole: user.role, estimatedTotal: r.estimatedTotal as any, config });
 
-  // Atomic gate: only one concurrent submit can move the requisition out of its current status.
-  const gate = await PurchaseRequisition.findOneAndUpdate(
-    { _id: id, status: from }, { $set: { status: 'Submitted', submittedAt: new Date() } }, { returnDocument: 'after' },
-  );
-  if (!gate) throw conflict('This requisition was already submitted');
+  // Status, approval request, history and audit commit together or not at all.
+  await runInTransaction(async (session) => {
+    const gate = await PurchaseRequisition.findOneAndUpdate(
+      { _id: id, status: from }, { $set: { status: 'Submitted', submittedAt: new Date() } }, { returnDocument: 'after', session },
+    );
+    if (!gate) throw conflict('This requisition was already submitted');
 
-  const cycle = (await ApprovalRequest.countDocuments({ requisition: id })) + 1;
-  const request = await ApprovalRequest.create({ requisition: id, cycle, steps, currentStep: 1, status: 'pending' });
-  await ApprovalHistory.create({
-    requisition: id, approvalRequest: request._id, action: cycle > 1 ? 'resubmitted' : 'submitted',
-    actor: user.id, actorName: user.displayName, actorRole: user.role,
+    const cycle = (await ApprovalRequest.countDocuments({ requisition: id }).session(session)) + 1;
+    const [request] = await ApprovalRequest.create([{ requisition: id, cycle, steps, currentStep: 1, status: 'pending' }], { session });
+    await ApprovalHistory.create([{
+      requisition: id, approvalRequest: request!._id, action: cycle > 1 ? 'resubmitted' : 'submitted',
+      actor: user.id, actorName: user.displayName, actorRole: user.role,
+    }], { session });
+    await audit(user, { action: 'requisition.submitted', entityType: 'PurchaseRequisition', entityId: id, entityNumber: r.number ?? '', summary: cycle > 1 ? `Resubmitted for approval (cycle ${cycle})` : 'Submitted for approval', before: { status: from }, after: { status: 'Submitted', approvalSteps: steps.map((s: any) => s.role) } }, session);
   });
-  await notify.approvalNeeded(r, steps[0].role);
+  // Notifications are best-effort and only go out once the change is committed.
+  await notify.approvalNeeded(r, steps[0]!.role);
   await notify.requisitionSubmitted(r, user.id);
-  await audit(user, { action: 'requisition.submitted', entityType: 'PurchaseRequisition', entityId: id, entityNumber: r.number ?? '', summary: cycle > 1 ? `Resubmitted for approval (cycle ${cycle})` : 'Submitted for approval', before: { status: from }, after: { status: 'Submitted', approvalSteps: steps.map((s: any) => s.role) } });
   return getRequisition(user, id);
 }
 
@@ -136,13 +140,15 @@ export async function cancelRequisition(user: UserContext, id: string, reason: s
   if (!isOwner && !privileged) throw forbidden('Only the requester or procurement can cancel this requisition');
   const from = r.status as RequisitionStatus;
   if (!isCancellable(from)) throw conflict(`A requisition in status "${from}" cannot be cancelled`);
-  const gate = await PurchaseRequisition.findOneAndUpdate({ _id: id, status: from }, { $set: { status: 'Cancelled' } }, { returnDocument: 'after' });
-  if (!gate) throw conflict('The requisition changed, please reload');
-  await ApprovalRequest.updateMany({ requisition: id, status: 'pending' }, { $set: { status: 'cancelled' } });
-  await ApprovalHistory.create({
-    requisition: id, action: 'cancelled', actor: user.id, actorName: user.displayName, actorRole: user.role, comment: reason,
+  await runInTransaction(async (session) => {
+    const gate = await PurchaseRequisition.findOneAndUpdate({ _id: id, status: from }, { $set: { status: 'Cancelled' } }, { returnDocument: 'after', session });
+    if (!gate) throw conflict('The requisition changed, please reload');
+    await ApprovalRequest.updateMany({ requisition: id, status: 'pending' }, { $set: { status: 'cancelled' } }, { session });
+    await ApprovalHistory.create([{
+      requisition: id, action: 'cancelled', actor: user.id, actorName: user.displayName, actorRole: user.role, comment: reason,
+    }], { session });
+    await audit(user, { action: 'requisition.cancelled', entityType: 'PurchaseRequisition', entityId: id, entityNumber: r.number ?? '', summary: `Cancelled: ${reason}`, before: { status: from }, after: { status: 'Cancelled' } }, session);
   });
-  await audit(user, { action: 'requisition.cancelled', entityType: 'PurchaseRequisition', entityId: id, entityNumber: r.number ?? '', summary: `Cancelled: ${reason}`, before: { status: from }, after: { status: 'Cancelled' } });
   return getRequisition(user, id);
 }
 

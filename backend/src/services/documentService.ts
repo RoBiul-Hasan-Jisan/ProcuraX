@@ -11,7 +11,7 @@ import { Invoice } from '../models/Invoice';
 import { DEFAULT_MAX_BYTES, displayName, makeKey, validateUpload, type DocumentEntity } from '../domain/documents';
 import { badRequest, conflict, forbidden, notFound } from '../utils/apiResponse';
 import { isOpenedForComparison } from './comparisonService';
-import { requisitionScope } from './scope';
+import { departmentOrderIds, requisitionScope } from './scope';
 import { audit } from './auditService';
 import { getStorage } from './storage';
 import type { UserContext } from '../types/express';
@@ -30,6 +30,8 @@ type Action = 'read' | 'upload';
  */
 export async function assertEntityAccess(user: UserContext, type: DocumentEntity, id: string, action: Action): Promise<{ number: string }> {
   const deny = () => forbidden('You cannot add documents to this record');
+  const dept = await departmentOrderIds(user);
+  const outsideDept = (orderId: unknown) => !!dept && !dept.orders.includes(String(orderId));
   switch (type) {
     case 'supplier': {
       const s: any = await Supplier.findById(id).select('supplierCode').lean();
@@ -61,7 +63,7 @@ export async function assertEntityAccess(user: UserContext, type: DocumentEntity
     }
     case 'purchase_order': {
       const p: any = await PurchaseOrder.findById(id).select('number supplier status').lean();
-      if (!p) throw notFound('Record not found');
+      if (!p || outsideDept(p._id)) throw notFound('Record not found');
       if (isSupplier(user)) {
         if (!user.supplierId || String(p.supplier) !== user.supplierId || p.status === 'draft') throw notFound('Record not found'); // suppliers never see drafts or others' orders
         if (action === 'upload' && !['issued', 'partially_received'].includes(p.status)) throw conflict('Delivery documents can only be added to an open purchase order');
@@ -71,14 +73,14 @@ export async function assertEntityAccess(user: UserContext, type: DocumentEntity
       return { number: p.number };
     }
     case 'goods_receipt': {
-      const g: any = await GoodsReceipt.findById(id).select('number').lean();
-      if (!g || isSupplier(user)) throw notFound('Record not found');
+      const g: any = await GoodsReceipt.findById(id).select('number purchaseOrder').lean();
+      if (!g || isSupplier(user) || outsideDept(g.purchaseOrder)) throw notFound('Record not found');
       if (action === 'read' ? !has(user, 'goods_receipts:manage', 'purchase_orders:view', 'inventory:view') : !has(user, 'goods_receipts:manage')) throw action === 'read' ? notFound('Record not found') : deny();
       return { number: g.number ?? '' };
     }
     case 'invoice': {
-      const i: any = await Invoice.findById(id).select('number supplier').lean();
-      if (!i) throw notFound('Record not found');
+      const i: any = await Invoice.findById(id).select('number supplier purchaseOrder').lean();
+      if (!i || outsideDept(i.purchaseOrder)) throw notFound('Record not found');
       if (isSupplier(user)) { if (action === 'upload' || !user.supplierId || String(i.supplier) !== user.supplierId) throw action === 'upload' ? deny() : notFound('Record not found'); }
       else if (action === 'read' ? !has(user, 'invoices:verify', 'purchase_orders:view') : !has(user, 'invoices:verify')) throw action === 'read' ? notFound('Record not found') : deny();
       return { number: i.number ?? '' };

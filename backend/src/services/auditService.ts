@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose';
 import { AuditLog } from '../models/AuditLog';
 import { sanitize, type AuditAction } from '../domain/audit';
 import { currentRequest } from '../utils/requestStore';
@@ -14,20 +15,25 @@ export interface AuditInput {
 }
 
 /**
- * Writes one audit entry. Called right after the business change commits. A failure here is logged loudly but does NOT
- * undo or fail the business action that already happened (the entry is not in the same transaction): see README limitations.
+ * Writes one audit entry.
+ *
+ * With a `session`, the entry is part of the caller's transaction: if it cannot be written, the business change is rolled
+ * back too. Without one it is written after the change; a failure is then logged loudly but cannot undo the change.
  */
-export async function audit(user: Pick<UserContext, 'id' | 'displayName' | 'role'> | null, input: AuditInput): Promise<void> {
+export async function audit(user: Pick<UserContext, 'id' | 'displayName' | 'role'> | null, input: AuditInput, session?: ClientSession): Promise<void> {
   const req = currentRequest();
   try {
-    await AuditLog.create({
+    const entry = {
       actor: user ? { id: String(user.id), name: user.displayName, role: user.role ?? null } : { id: null, name: 'System', role: null },
       action: input.action, entityType: input.entityType, entityId: String(input.entityId), entityNumber: input.entityNumber ?? '', summary: input.summary ?? '',
       before: input.before === undefined ? null : sanitize(input.before), after: input.after === undefined ? null : sanitize(input.after),
       requestId: req?.requestId ?? null, ip: req?.ip ?? null, userAgent: req?.userAgent ?? null,
-    });
+    };
+    if (session) await AuditLog.create([entry], { session });
+    else await AuditLog.create(entry);
   } catch (e) {
     console.error(`[audit] FAILED to record ${input.action} ${input.entityType}/${input.entityId} (request ${req?.requestId ?? 'n/a'}):`, e instanceof Error ? e.message : e);
+    if (session) throw e;
   }
 }
 

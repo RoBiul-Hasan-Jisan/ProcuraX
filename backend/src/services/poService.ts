@@ -11,6 +11,7 @@ import { runInTransaction } from '../utils/transaction';
 import { conflict, forbidden, notFound } from '../utils/apiResponse';
 import type { UserContext } from '../types/express';
 import { notify } from './notifier';
+import { departmentOrderIds } from './scope';
 import { audit } from './auditService';
 
 export function presentPo(p: any) {
@@ -31,16 +32,17 @@ export function presentPo(p: any) {
 }
 
 /** Suppliers only ever see their own POs; a PO of another supplier is reported as not found. */
-function scope(user: UserContext): Record<string, unknown> {
+async function scope(user: UserContext): Promise<Record<string, unknown>> {
   if (user.role === 'supplier') {
     if (!user.supplierId) throw forbidden('Your account is not linked to a supplier record yet');
     return { supplier: user.supplierId, status: { $ne: 'draft' } }; // suppliers never see drafts
   }
-  return {};
+  const dept = await departmentOrderIds(user);
+  return dept ? { requisition: { $in: dept.requisitions } } : {};
 }
 
 export async function listPurchaseOrders(user: UserContext, q: { page: number; limit: number; status?: string; supplier?: string }) {
-  const query: Record<string, unknown> = { ...scope(user) };
+  const query: Record<string, unknown> = { ...(await scope(user)) };
   if (q.status) query.status = q.status;
   if (q.supplier && user.role !== 'supplier') query.supplier = q.supplier;
   const [items, total] = await Promise.all([
@@ -51,7 +53,7 @@ export async function listPurchaseOrders(user: UserContext, q: { page: number; l
 }
 
 export async function getPurchaseOrder(user: UserContext, id: string) {
-  const p = await PurchaseOrder.findOne({ _id: id, ...scope(user) }).populate('supplier', 'companyName').populate('rfq', 'number').populate('requisition', 'number').lean();
+  const p = await PurchaseOrder.findOne({ _id: id, ...(await scope(user)) }).populate('supplier', 'companyName').populate('rfq', 'number').populate('requisition', 'number').lean();
   if (!p) throw notFound('Purchase order not found');
   return presentPo(p);
 }
@@ -89,7 +91,7 @@ export async function createFromRfq(user: UserContext, rfqId: string) {
 export async function issuePurchaseOrder(user: UserContext, id: string) {
   await runInTransaction(async (session) => {
     const now = new Date();
-    const po = await PurchaseOrder.findOneAndUpdate({ _id: id, status: 'draft' }, [{ $set: { status: 'issued', issuedAt: now, expectedDeliveryDate: { $add: [now, { $multiply: ['$deliveryDays', 86_400_000] }] } } }], { returnDocument: 'after', session });
+    const po = await PurchaseOrder.findOneAndUpdate({ _id: id, status: 'draft' }, [{ $set: { status: 'issued', issuedAt: now, expectedDeliveryDate: { $add: [now, { $multiply: ['$deliveryDays', 86_400_000] }] } } }], { returnDocument: 'after', session, updatePipeline: true });
     if (!po) {
       const exists = await PurchaseOrder.findById(id).session(session).lean();
       if (!exists) throw notFound('Purchase order not found');

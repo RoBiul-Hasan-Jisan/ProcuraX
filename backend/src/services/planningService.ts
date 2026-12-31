@@ -4,7 +4,8 @@ import { ProductionPlan } from '../models/ProductionPlan';
 import { StockReservation } from '../models/StockReservation';
 import { StockLevel } from '../models/StockLevel';
 import { Material } from '../models/Material';
-import { nextNumber } from '../models/Counter';
+import { Counter, nextNumber } from '../models/Counter';
+import { runInTransaction } from '../utils/transaction';
 import { dec, Decimal, str, toD128, toD128p } from '../domain/money';
 import { explodeBom, type Bom } from '../domain/bom';
 import { canPlanTransition, isPlanEditable, type PlanStatus } from '../domain/productionPlan';
@@ -206,20 +207,25 @@ export async function listReservations(q: { status?: string; material?: string }
   return (await StockReservation.find(f).populate('material', 'sku name unit').populate('productionPlan', 'number').sort({ createdAt: -1 }).lean()).map(presentReservation);
 }
 /**
- * Reserves stock. The request is checked against on-hand minus active reservations at that moment. Two simultaneous
- * reservations could both pass this check; MRP treats over-reserved stock as zero available, so the effect is safe but visible.
+ * Reserves stock against on-hand minus active reservations. Every reservation for a material first writes the same lock
+ * document inside the transaction, so concurrent requests conflict and are retried one after another: two people can never
+ * reserve the same unit.
  */
 export async function createReservation(user: UserContext, i: { materialId: string; quantity: string; reason: string; productionPlanId?: string | null }) {
   if (dec(i.quantity).lte(0)) throw badRequest('Reserved quantity must be greater than zero');
   const mat = await Material.findById(i.materialId).lean();
   if (!mat) throw notFound('Material not found');
   if (i.productionPlanId && !(await ProductionPlan.exists({ _id: i.productionPlanId }))) throw notFound('Production plan not found');
-  const levels = await StockLevel.find({ material: i.materialId }).lean();
-  const onHand = levels.reduce((a: Decimal, l: any) => a.plus(dec(l.quantity)), new Decimal(0));
-  const reserved = (await StockReservation.find({ material: i.materialId, status: 'active' }).lean()).reduce((a: Decimal, r: any) => a.plus(dec(r.quantity)), new Decimal(0));
-  const free = onHand.minus(reserved);
-  if (dec(i.quantity).gt(free)) throw conflict(`Only ${free.lt(0) ? '0' : free.toDecimalPlaces(3).toFixed()} ${mat.unit} is unreserved in stock`);
-  const r = await StockReservation.create({ material: i.materialId, quantity: toD128(i.quantity), reason: i.reason, productionPlan: i.productionPlanId ?? null, createdBy: user.id, createdByName: user.displayName });
+  const r = await runInTransaction(async (session) => {
+    await Counter.updateOne({ _id: `reservation-lock-${i.materialId}` }, { $inc: { seq: 1 } }, { upsert: true, session });
+    const levels = await StockLevel.find({ material: i.materialId }).session(session).lean();
+    const onHand = levels.reduce((a: Decimal, l: any) => a.plus(dec(l.quantity)), new Decimal(0));
+    const active = await StockReservation.find({ material: i.materialId, status: 'active' }).session(session).lean();
+    const free = onHand.minus(active.reduce((a: Decimal, x: any) => a.plus(dec(x.quantity)), new Decimal(0)));
+    if (dec(i.quantity).gt(free)) throw conflict(`Only ${free.lt(0) ? '0' : free.toDecimalPlaces(3).toFixed()} ${mat.unit} is unreserved in stock`);
+    const [created] = await StockReservation.create([{ material: i.materialId, quantity: toD128(i.quantity), reason: i.reason, productionPlan: i.productionPlanId ?? null, createdBy: user.id, createdByName: user.displayName }], { session });
+    return created!;
+  });
   return presentReservation(r.toObject());
 }
 export async function releaseReservation(id: string) {

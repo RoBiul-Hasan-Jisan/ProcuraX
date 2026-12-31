@@ -9,6 +9,7 @@ import { badRequest, conflict, notFound } from '../utils/apiResponse';
 import type { UserContext } from '../types/express';
 import { notify } from './notifier';
 import { audit } from './auditService';
+import { runInTransaction } from '../utils/transaction';
 
 /** Quotations that are this much above the material's average purchase price are flagged for review. */
 const PRICE_FLAG_PERCENT = 20;
@@ -112,16 +113,21 @@ export async function awardRfq(user: UserContext, rfqId: string, quotationId: st
     throw badRequest('A justification (at least 10 characters) is required when selecting a quotation that is not the top-ranked one');
   }
 
-  // Atomic gate: only one award can succeed even if two managers click at once.
-  const gate = await RFQ.findOneAndUpdate(
-    { _id: rfqId, status: { $in: ['open', 'closed'] } },
-    { $set: { status: 'awarded', award: { quotation: quote._id, supplier: quote.supplier, awardedBy: user.id, awardedByName: user.displayName, awardedAt: new Date(), justification: justification.trim(), overrodeTopRank } } },
-    { returnDocument: 'after' },
-  );
-  if (!gate) throw conflict('This RFQ was already awarded');
-  await SupplierQuotation.updateOne({ _id: quote._id }, { $set: { status: 'awarded' } });
-  await SupplierQuotation.updateMany({ rfq: rfqId, _id: { $ne: quote._id }, status: 'submitted' }, { $set: { status: 'not_selected' } });
-  await notify.supplierAwarded(gate, String(quote.supplier));
-  await audit(user, { action: 'supplier.awarded', entityType: 'RFQ', entityId: rfqId, entityNumber: gate.number, summary: overrodeTopRank ? `Selected a supplier that was not top-ranked: ${justification.trim()}` : 'Selected the top-ranked supplier', before: { status: rfq.status }, after: { status: 'awarded', quotation: String(quote._id), supplier: String(quote.supplier), overrodeTopRank, justification: justification.trim() } });
+  const awarded = await runInTransaction(async (session) => {
+    // Gate: only one award can succeed even if two managers click at once.
+    const gate = await RFQ.findOneAndUpdate(
+      { _id: rfqId, status: { $in: ['open', 'closed'] } },
+      { $set: { status: 'awarded', award: { quotation: quote._id, supplier: quote.supplier, awardedBy: user.id, awardedByName: user.displayName, awardedAt: new Date(), justification: justification.trim(), overrodeTopRank } } },
+      { returnDocument: 'after', session },
+    );
+    if (!gate) throw conflict('This RFQ was already awarded');
+    // The quotation must still be live: a withdrawal may have raced the checks above.
+    const won = await SupplierQuotation.updateOne({ _id: quote._id, status: 'submitted' }, { $set: { status: 'awarded' } }, { session });
+    if (!won.matchedCount) throw conflict('This quotation is no longer available');
+    await SupplierQuotation.updateMany({ rfq: rfqId, _id: { $ne: quote._id }, status: 'submitted' }, { $set: { status: 'not_selected' } }, { session });
+    await audit(user, { action: 'supplier.awarded', entityType: 'RFQ', entityId: rfqId, entityNumber: gate.number, summary: overrodeTopRank ? `Selected a supplier that was not top-ranked: ${justification.trim()}` : 'Selected the top-ranked supplier', before: { status: rfq.status }, after: { status: 'awarded', quotation: String(quote._id), supplier: String(quote.supplier), overrodeTopRank, justification: justification.trim() } }, session);
+    return gate;
+  });
+  await notify.supplierAwarded(awarded, String(quote.supplier));
   return getComparison(rfqId);
 }

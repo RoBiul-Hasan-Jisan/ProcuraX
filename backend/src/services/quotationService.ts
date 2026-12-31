@@ -112,5 +112,6 @@ export async function withdrawQuotation(user: UserContext, rfqId: string) {
   if (rfq.status !== 'open' || rfq.deadline.getTime() < Date.now()) throw conflict('Quotations can only be withdrawn while the RFQ is open');
   const q = await SupplierQuotation.findOneAndUpdate({ rfq: rfqId, supplier: user.supplierId, status: 'submitted' }, { $set: { status: 'withdrawn' } }, { returnDocument: 'after' });
   if (!q) throw notFound('No active quotation to withdraw');
+  await audit(user, { action: 'quotation.withdrawn', entityType: 'SupplierQuotation', entityId: String(q._id), entityNumber: rfq.number, summary: 'Withdrew quotation', after: { rfq: String(rfqId), supplier: String(user.supplierId) } });
   return presentQuotation(q);
 }
