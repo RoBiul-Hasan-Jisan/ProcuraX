@@ -200,7 +200,8 @@ The optional Python service (`ml/`) adds random forest and XGBoost. Use `ML_MODE
 ## 11. Testing
 
 ```bash
-cd backend  && npm test && npm run typecheck     # Jest (610 tests)
+cd backend  && npm test && npm run typecheck     # Jest unit tests (610)
+cd backend  && npm run test:integration          # needs a real MongoDB replica set (MONGODB_TEST_URI); uses throwaway databases
 cd frontend && npm test && npm run typecheck     # Vitest (142 tests)
 cd ml       && pip install -r requirements-dev.txt && pytest
 ```
@@ -226,9 +227,11 @@ data/      synthetic data
 - Uploaded documents use local disk (lost on Render redeploys).
 - Random forest and XGBoost need the optional Python service.
 - Backend lint has no ESLint config yet.
+- See the production readiness report for open security and operations items.
 
 ## 14. More documentation
 
+- [Production readiness report](docs/production-readiness-report.md) · [API (OpenAPI)](docs/openapi.json) · [Access matrix](docs/api-matrix.md)
 - [Architecture diagrams](docs/architecture.md)
 - [Deployment (Docker)](docs/deployment.md) · [Backup and restore](docs/backup-restore.md)
 - [Firebase setup](docs/firebase-setup.md)
